@@ -1,10 +1,11 @@
-"""Load bmad_agents.json — project label, agent routing, pipeline steps."""
+"""Load bmad_agents.json — project label, variables, agent routing, pipeline steps."""
 
 from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
+from string import Formatter
 from typing import Optional
 
 from .adapters import ADAPTERS, DEFAULT_AGENT
@@ -13,12 +14,16 @@ from .defaults import DEFAULT_PIPELINE
 from .models import StepSpec
 
 DEFAULT_CONFIG_PATH = ORCHESTRATOR_ROOT / "bmad_agents.json"
+DEFAULT_VARIABLES = {
+    "code_paths": "the target project code paths",
+}
 
 
 @dataclass
 class StoryCycleConfig:
     project: str = "project"
     default: str = DEFAULT_AGENT
+    variables: dict = field(default_factory=lambda: dict(DEFAULT_VARIABLES))
     skills: dict = field(default_factory=dict)
     pipeline: list = field(default_factory=lambda: list(DEFAULT_PIPELINE))
 
@@ -54,6 +59,46 @@ def _parse_pipeline_step(entry: object, index: int, config_path: Path) -> StepSp
     )
 
 
+def _stringify_variable(value: object) -> str:
+    if isinstance(value, list):
+        return ", ".join(str(item) for item in value)
+    return str(value)
+
+
+def _parse_variables(data: dict, config_path: Path) -> dict:
+    raw = data.get("variables", {}) or {}
+    if not isinstance(raw, dict):
+        raise SystemExit(f"{config_path}: 'variables' must be an object")
+    variables = dict(DEFAULT_VARIABLES)
+    variables.update({str(key): _stringify_variable(value) for key, value in raw.items()})
+    return variables
+
+
+def _template_fields(template: str) -> set[str]:
+    fields: set[str] = set()
+    for _, field_name, _, _ in Formatter().parse(template):
+        if not field_name:
+            continue
+        fields.add(field_name.split(".", 1)[0].split("[", 1)[0])
+    return fields
+
+
+def validate_pipeline_templates(
+    pipeline: list[StepSpec],
+    variables: dict,
+    config_path: Path,
+) -> None:
+    allowed = {"story_id", "project", *variables}
+    for index, spec in enumerate(pipeline):
+        fields = _template_fields(spec.prompt)
+        missing = sorted(fields - allowed)
+        if missing:
+            raise SystemExit(
+                f"{config_path}: pipeline[{index}] {spec.name}: unknown prompt "
+                f"variable(s): {', '.join(missing)}"
+            )
+
+
 def _validate_agents(config_path: Path, default: str, skills: dict) -> None:
     for label, agent in [("default", default), *skills.items()]:
         if agent not in ADAPTERS:
@@ -64,7 +109,7 @@ def _validate_agents(config_path: Path, default: str, skills: dict) -> None:
 
 
 def load_story_cycle_config(path: Optional[Path]) -> StoryCycleConfig:
-    """Load bmad_agents.json beside this tool (or --agent-config). Missing file uses defaults."""
+    """Load bmad_agents.json from --agent-config or the tool default path."""
     target = path or DEFAULT_CONFIG_PATH
     if not target.exists():
         if path is not None:
@@ -81,6 +126,7 @@ def load_story_cycle_config(path: Optional[Path]) -> StoryCycleConfig:
 
     project = str(data.get("project", "project"))
     default = data.get("default", DEFAULT_AGENT)
+    variables = _parse_variables(data, target)
     skills = data.get("skills", {}) or {}
     if not isinstance(skills, dict):
         raise SystemExit(f"{target}: 'skills' must be an object")
@@ -94,10 +140,12 @@ def load_story_cycle_config(path: Optional[Path]) -> StoryCycleConfig:
         if not isinstance(raw_pipeline, list) or not raw_pipeline:
             raise SystemExit(f"{target}: 'pipeline' must be a non-empty array")
         pipeline = [_parse_pipeline_step(entry, i, target) for i, entry in enumerate(raw_pipeline)]
+    validate_pipeline_templates(pipeline, variables, target)
 
     return StoryCycleConfig(
         project=project,
         default=default,
+        variables=variables,
         skills=dict(skills),
         pipeline=pipeline,
     )

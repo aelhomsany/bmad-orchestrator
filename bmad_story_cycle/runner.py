@@ -22,6 +22,7 @@ def run_agent(
     adapter: Adapter,
     prompt: str,
     *,
+    cwd: Path,
     resume_session_id: Optional[str],
     permission_mode: str,
     allow_dangerous: bool,
@@ -46,6 +47,7 @@ def run_agent(
     try:
         proc = subprocess.Popen(
             cmd,
+            cwd=cwd,
             stdin=subprocess.DEVNULL if adapter.close_stdin else None,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

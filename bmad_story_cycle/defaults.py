@@ -38,7 +38,7 @@ DEFAULT_PIPELINE: list[StepSpec] = [
         permission_mode=WRITE,
         prompt=(
             "Run bmad-code-review for story {story_id} now that the implementation is "
-            "ready for review. "
+            "ready for review. Target code paths: {code_paths}. "
             + HEADLESS_CODE_REVIEW_CONTRACT
         ),
     ),

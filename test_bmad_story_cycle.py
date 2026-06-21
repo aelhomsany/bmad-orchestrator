@@ -39,6 +39,7 @@ from bmad_story_cycle import (  # noqa: E402
     interactive_prompt_reason,
     load_story_cycle_config,
     parse_verdict,
+    render_prompt,
     resolve_agent_candidates,
     run_pipeline,
     run_step,
@@ -339,6 +340,7 @@ def _run_step_with_stub(stub, *, skills, default="cursor", max_attempts=3):
         quiet=True,
         allow_dangerous=False,
         events_dir=None,
+        project_root=Path.cwd(),
     )
     return ok, state
 
@@ -605,6 +607,49 @@ def test_summary_json_shape_and_fields():
     assert att["exit_code"] == 0
 
 
+def test_project_root_controls_agent_cwd_and_summary_location():
+    tmp = Path(tempfile.mkdtemp())
+    seen_cwds: list[Path] = []
+    custom = [
+        StepSpec(
+            name="bmad-dev-story",
+            resumable=False,
+            optional=False,
+            permission_mode=WRITE,
+            prompt="Run bmad-dev-story for story {story_id}.",
+        )
+    ]
+
+    def stub(adapter, prompt, **kwargs):
+        seen_cwds.append(kwargs["cwd"])
+        return ("stub-session", Verdict("pass"), 0)
+
+    saved_agent = bsc.orchestrator.run_agent
+    bsc.orchestrator.run_agent = stub
+    try:
+        rc = run_pipeline(
+            "3-8",
+            skip_optional=False,
+            start_at=None,
+            stop_after=None,
+            max_attempts=1,
+            extra_args=[],
+            timeout=5,
+            dry_run=False,
+            quiet=True,
+            cli_overrides={},
+            cycle_config=StoryCycleConfig(pipeline=custom),
+            allow_dangerous=False,
+            project_root=tmp,
+        )
+        assert rc == 0
+        assert seen_cwds == [tmp.resolve()]
+        assert (tmp / ".bmad" / "runs" / "3-8" / "summary.json").exists()
+    finally:
+        bsc.orchestrator.run_agent = saved_agent
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 # --------------------------------------------------------------------------- #
 # Story cycle config (bmad-orchestrator/bmad_agents.json)
 # --------------------------------------------------------------------------- #
@@ -630,6 +675,29 @@ def test_load_config_reads_project_and_pipeline():
         assert len(cfg.pipeline) == 1
         assert cfg.pipeline[0].name == "bmad-dev-story"
         assert cfg.pipeline[0].resumable is True
+
+
+def test_config_variables_render_into_prompts():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        cfg_path = Path(tmpdir) / "bmad_agents.json"
+        cfg_path.write_text(json.dumps({
+            "project": "Acme",
+            "variables": {
+                "code_paths": ["apps/api", "apps/web"],
+            },
+            "pipeline": [
+                {
+                    "name": "bmad-code-review",
+                    "resumable": True,
+                    "optional": False,
+                    "permission_mode": "write",
+                    "prompt": "Review story {story_id} in {project}: {code_paths}.",
+                }
+            ],
+        }))
+        cfg = load_story_cycle_config(cfg_path)
+        prompt = render_prompt(cfg.pipeline[0], "3-8", cfg)
+        assert prompt == "Review story 3-8 in Acme: apps/api, apps/web."
 
 
 def test_pipeline_runs_custom_config_steps():

@@ -13,12 +13,12 @@ def truncate(s: str, n: int = 100) -> str:
     return s if len(s) <= n else s[: n - 1] + "…"
 
 
-def repo_rel(path: Optional[Path]) -> Optional[str]:
+def repo_rel(path: Optional[Path], *, root: Path = PROJECT_ROOT) -> Optional[str]:
     """Path as a repo-root-relative string (or absolute if outside the repo)."""
     if path is None:
         return None
     try:
-        return str(path.resolve().relative_to(PROJECT_ROOT))
+        return str(path.resolve().relative_to(root))
     except ValueError:
         return str(path)
 

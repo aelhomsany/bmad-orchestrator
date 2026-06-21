@@ -37,6 +37,21 @@ def _adapter_for_agent(agent_name: str, spec: StepSpec) -> Adapter:
     return adapter
 
 
+def render_prompt(spec: StepSpec, story_id: str, cycle_config: StoryCycleConfig) -> str:
+    values = {
+        "story_id": story_id,
+        "project": cycle_config.project,
+        **cycle_config.variables,
+    }
+    try:
+        return spec.prompt.format(**values)
+    except KeyError as exc:
+        missing = exc.args[0]
+        raise SystemExit(
+            f"step {spec.name}: prompt references undefined variable {{{missing}}}"
+        ) from exc
+
+
 def run_step(
     state: StepState,
     *,
@@ -50,9 +65,10 @@ def run_step(
     quiet: bool,
     allow_dangerous: bool,
     events_dir: Optional[Path],
+    project_root: Path,
 ) -> bool:
     spec = state.spec
-    base_prompt = spec.prompt.format(story_id=story_id) + VERDICT_INSTRUCTION
+    base_prompt = render_prompt(spec, story_id, cycle_config) + VERDICT_INSTRUCTION
 
     attempt_no = 0
     apply_all_retry_used = False
@@ -134,6 +150,7 @@ def run_step(
         session_id, verdict, exit_code = run_agent(
             adapter,
             prompt,
+            cwd=project_root,
             resume_session_id=resume_id,
             permission_mode=spec.permission_mode,
             allow_dangerous=allow_dangerous,
@@ -208,6 +225,7 @@ def write_run_summary(
     finished_at: str,
     final_status: str,
     states: list[StepState],
+    project_root: Path,
 ) -> None:
     summary = {
         "story_id": story_id,
@@ -218,7 +236,7 @@ def write_run_summary(
     }
     summary_path.parent.mkdir(parents=True, exist_ok=True)
     summary_path.write_text(json.dumps(summary, indent=2) + "\n")
-    logging.info("Wrote run summary -> %s", repo_rel(summary_path))
+    logging.info("Wrote run summary -> %s", repo_rel(summary_path, root=project_root))
 
 
 def run_pipeline(
@@ -235,9 +253,11 @@ def run_pipeline(
     cli_overrides: dict,
     cycle_config: StoryCycleConfig,
     allow_dangerous: bool,
+    project_root: Optional[Path] = None,
 ) -> int:
+    project_root = (project_root or PROJECT_ROOT).resolve()
     pipeline = cycle_config.pipeline
-    events_dir = PROJECT_ROOT / ".bmad" / "runs" / story_id / "events"
+    events_dir = project_root / ".bmad" / "runs" / story_id / "events"
 
     def _index_of(name: str) -> int:
         return next(i for i, s in enumerate(pipeline) if s.name == name)
@@ -292,6 +312,7 @@ def run_pipeline(
             finished_at=datetime.now(timezone.utc).isoformat(),
             final_status=final_status,
             states=states,
+            project_root=project_root,
         )
 
     started = start_at is None
@@ -323,6 +344,7 @@ def run_pipeline(
             quiet=quiet,
             allow_dangerous=allow_dangerous,
             events_dir=events_dir,
+            project_root=project_root,
         )
         if not ok:
             logging.error("Pipeline halted at step=%s for story=%s", spec.name, story_id)

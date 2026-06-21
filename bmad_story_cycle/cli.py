@@ -75,6 +75,13 @@ def main(argv: Optional[list[str]] = None) -> int:
         help=f"Path to the story cycle JSON (default: {DEFAULT_CONFIG_PATH}).",
     )
     parser.add_argument(
+        "--project-root",
+        type=Path,
+        default=Path.cwd(),
+        help="BMad-dependent project root where agents run and .bmad/runs is written "
+        "(default: current directory).",
+    )
+    parser.add_argument(
         "--allow-dangerous-bypass",
         action="store_true",
         help="Escalate WRITE steps to each agent's full sandbox/approval bypass "
@@ -148,4 +155,5 @@ def main(argv: Optional[list[str]] = None) -> int:
         cli_overrides=cli_overrides,
         cycle_config=cycle_config,
         allow_dangerous=args.allow_dangerous_bypass,
+        project_root=args.project_root,
     )

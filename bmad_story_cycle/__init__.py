@@ -1,9 +1,9 @@
 """
 BMad story-cycle orchestrator package.
 
-Drives the project BMad story cycle one step at a time. Pipeline steps, prompts, and
-project label are defined in bmad_agents.json (beside this tool). See README.md in this
-for module layout and the verdict/retry contracts.
+Drives a project BMad story cycle one step at a time. Pipeline steps, prompts, prompt
+variables, and project label are defined in bmad_agents.json. See README.md in this
+package for module layout and the verdict/retry contracts.
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ from .constants import (
 )
 from .defaults import DEFAULT_PIPELINE, PIPELINE
 from .models import Attempt, NormalizedResult, RetryPlan, StepSpec, StepState, Verdict
-from .orchestrator import run_pipeline, run_step, write_run_summary
+from .orchestrator import render_prompt, run_pipeline, run_step, write_run_summary
 from .retry import decide_retry
 from .runner import run_agent
 from .verdict import parse_verdict
@@ -76,6 +76,7 @@ __all__ = [
     "parse_verdict",
     "resolve_agent",
     "resolve_agent_candidates",
+    "render_prompt",
     "run_agent",
     "run_pipeline",
     "run_step",

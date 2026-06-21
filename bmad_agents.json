@@ -1,6 +1,9 @@
 {
-  "project": "Ibiza",
+  "project": "BMad Project",
   "default": "cursor",
+  "variables": {
+    "code_paths": "the target project code paths"
+  },
   "skills": {
     "bmad-create-story": "codex",
     "bmad-testarch-atdd": "codex",
@@ -36,7 +39,7 @@
       "resumable": true,
       "optional": false,
       "permission_mode": "write",
-      "prompt": "Run bmad-code-review for story {story_id} now that the implementation is ready for review. HEADLESS ORCHESTRATOR MODE: write Review Findings to the story file. For each [Review][Decision] finding, choose the best fix aligned with project-context.md, architecture, and story ACs; record a one-line rationale; reclassify as [Review][Patch] or dismiss—do NOT HALT. Auto-select option 1 (Apply every patch) for patch findings: implement fixes in ../ibiza-api and ../ibiza-web, check off each item in the story file. Leave [Review][Defer] items as-is. If all decision and patch items are resolved, set story status to done and sync sprint-status.yaml; only use in-progress if a patch could not be applied. Do NOT HALT for user input. Emit BMAD_VERDICT pass when clean; pass_with_actions only when apply-all genuinely failed partway."
+      "prompt": "Run bmad-code-review for story {story_id} now that the implementation is ready for review. Target code paths: {code_paths}. HEADLESS ORCHESTRATOR MODE: write Review Findings to the story file. For each [Review][Decision] finding, choose the best fix aligned with project-context.md, architecture, and story ACs; record a one-line rationale; reclassify as [Review][Patch] or dismiss; do NOT HALT. Auto-select option 1 (Apply every patch) for patch findings: implement fixes in the configured project code paths, check off each item in the story file. Leave [Review][Defer] items as-is. If all decision and patch items are resolved, set story status to done and sync sprint-status.yaml; only use in-progress if a patch could not be applied. Do NOT HALT for user input. Emit BMAD_VERDICT pass when clean; pass_with_actions only when apply-all genuinely failed partway."
     },
     {
       "name": "bmad-testarch-automate",
