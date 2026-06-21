@@ -1,0 +1,339 @@
+"""Pipeline orchestration — step retries, run summary, full story cycle."""
+
+from __future__ import annotations
+
+import json
+import logging
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Optional
+
+from .adapters import get_adapter
+from .adapters.base import Adapter
+from .config import StoryCycleConfig, resolve_agent, resolve_agent_candidates
+from .constants import (
+    CODE_REVIEW_STEP,
+    HEADLESS_CODE_REVIEW_APPLY_ALL_RETRY_NOTE,
+    PROJECT_ROOT,
+    VERDICT_INSTRUCTION,
+    WRITE,
+    is_quota_exhausted,
+)
+from .models import Attempt, StepSpec, StepState
+from .retry import decide_retry
+from .runner import run_agent
+from .utils import repo_rel
+
+
+def _adapter_for_agent(agent_name: str, spec: StepSpec) -> Adapter:
+    adapter = get_adapter(agent_name)
+    if spec.permission_mode == WRITE and not adapter.write_verified:
+        logging.warning(
+            "step=%s: agent '%s' write mode is not verified -> falling back to claude.",
+            spec.name,
+            agent_name,
+        )
+        adapter = get_adapter("claude")
+    return adapter
+
+
+def run_step(
+    state: StepState,
+    *,
+    story_id: str,
+    cycle_config: StoryCycleConfig,
+    cli_overrides: dict,
+    max_attempts: int,
+    extra_args: list[str],
+    timeout: int,
+    dry_run: bool,
+    quiet: bool,
+    allow_dangerous: bool,
+    events_dir: Optional[Path],
+) -> bool:
+    spec = state.spec
+    base_prompt = spec.prompt.format(story_id=story_id) + VERDICT_INSTRUCTION
+
+    attempt_no = 0
+    apply_all_retry_used = False
+    pending_note: Optional[str] = None
+    while attempt_no < max_attempts:
+        attempt_no += 1
+        candidates = resolve_agent_candidates(
+            spec.name,
+            cli_overrides,
+            cycle_config,
+            excluded=state.agents_exhausted,
+        )
+        if not candidates:
+            logging.error(
+                "step=%s no agent candidates left (exhausted: %s)",
+                spec.name,
+                ", ".join(sorted(state.agents_exhausted)) or "(none)",
+            )
+            break
+
+        if pending_note is not None:
+            agent_name = (state.last.agent if state.last else None) or candidates[0]
+            mode, resume_id, note = "fresh", None, pending_note
+            retry_decision = "fresh:apply_all"
+            pending_note = None
+        elif attempt_no == 1:
+            agent_name = candidates[0]
+            mode, resume_id, note = "fresh", None, None
+            retry_decision = "initial"
+        else:
+            last = state.last
+            assert last is not None
+            if is_quota_exhausted(last.verdict.message):
+                agent_name = candidates[0]
+                prev_agent = last.agent or "?"
+                if prev_agent != agent_name:
+                    logging.info(
+                        "step=%s agent fallback %s->%s (quota exhausted)",
+                        spec.name,
+                        prev_agent,
+                        agent_name,
+                    )
+                mode, resume_id, note = "fresh", None, None
+                retry_decision = "fresh:fallback_agent"
+            else:
+                agent_name = last.agent or candidates[0]
+                adapter_for_retry = _adapter_for_agent(agent_name, spec)
+                plan = decide_retry(
+                    state,
+                    agent_supports_resume=adapter_for_retry.supports_resume,
+                )
+                mode, resume_id, note = plan.mode, plan.resume_session_id, plan.corrective_note
+                if mode == "resume":
+                    retry_decision = "resume"
+                elif note:
+                    retry_decision = "fresh:wrong_direction"
+                else:
+                    retry_decision = "fresh:retry"
+
+        adapter = _adapter_for_agent(agent_name, spec)
+        eff_extra = extra_args if adapter.name == "claude" else []
+        prompt = base_prompt + (note or "")
+        events_path = (
+            events_dir / f"{adapter.name}-{spec.name}-a{attempt_no}.jsonl"
+            if events_dir is not None
+            else None
+        )
+
+        logging.info(
+            "step=%s agent=%s attempt=%d/%d mode=%s%s",
+            spec.name,
+            adapter.name,
+            attempt_no,
+            max_attempts,
+            mode,
+            f" resume={resume_id}" if resume_id else "",
+        )
+
+        session_id, verdict, exit_code = run_agent(
+            adapter,
+            prompt,
+            resume_session_id=resume_id,
+            permission_mode=spec.permission_mode,
+            allow_dangerous=allow_dangerous,
+            extra_args=eff_extra,
+            timeout=timeout,
+            dry_run=dry_run,
+            quiet=quiet,
+            events_path=events_path,
+        )
+
+        logging.info(
+            "step=%s attempt=%d session_id=%s verdict=%s%s",
+            spec.name,
+            attempt_no,
+            session_id,
+            verdict.status,
+            "" if verdict.passed else f" ({verdict.reason_class}: {verdict.message})",
+        )
+        if verdict.has_action_items:
+            if (
+                spec.name == CODE_REVIEW_STEP
+                and not apply_all_retry_used
+                and attempt_no < max_attempts
+            ):
+                logging.info(
+                    "step=%s attempt=%d left action items; retrying apply-all (fresh)",
+                    spec.name,
+                    attempt_no,
+                )
+                apply_all_retry_used = True
+                pending_note = HEADLESS_CODE_REVIEW_APPLY_ALL_RETRY_NOTE
+            else:
+                logging.info(
+                    "step=%s attempt=%d completed with action items; pipeline continues",
+                    spec.name,
+                    attempt_no,
+                )
+
+        state.attempts.append(Attempt(
+            attempt_no=attempt_no,
+            mode=mode,
+            session_id=session_id,
+            verdict=verdict,
+            agent=adapter.name,
+            resumed_from_session_id=resume_id,
+            event_file=repo_rel(events_path),
+            exit_code=exit_code,
+            retry_decision=retry_decision,
+        ))
+
+        if verdict.passed:
+            if pending_note is not None:
+                continue
+            state.agent = adapter.name
+            return True
+
+        if is_quota_exhausted(verdict.message):
+            state.agents_exhausted.add(adapter.name)
+            continue
+
+    logging.error("step=%s FAILED after %d attempt(s)", spec.name, len(state.attempts))
+    if state.attempts:
+        state.agent = state.last.agent if state.last else None
+    return False
+
+
+def write_run_summary(
+    summary_path: Path,
+    *,
+    story_id: str,
+    started_at: str,
+    finished_at: str,
+    final_status: str,
+    states: list[StepState],
+) -> None:
+    summary = {
+        "story_id": story_id,
+        "started_at": started_at,
+        "finished_at": finished_at,
+        "final_status": final_status,
+        "steps": [s.to_dict() for s in states],
+    }
+    summary_path.parent.mkdir(parents=True, exist_ok=True)
+    summary_path.write_text(json.dumps(summary, indent=2) + "\n")
+    logging.info("Wrote run summary -> %s", repo_rel(summary_path))
+
+
+def run_pipeline(
+    story_id: str,
+    *,
+    skip_optional: bool,
+    start_at: Optional[str],
+    stop_after: Optional[str] = None,
+    max_attempts: int,
+    extra_args: list[str],
+    timeout: int,
+    dry_run: bool,
+    quiet: bool,
+    cli_overrides: dict,
+    cycle_config: StoryCycleConfig,
+    allow_dangerous: bool,
+) -> int:
+    pipeline = cycle_config.pipeline
+    events_dir = PROJECT_ROOT / ".bmad" / "runs" / story_id / "events"
+
+    def _index_of(name: str) -> int:
+        return next(i for i, s in enumerate(pipeline) if s.name == name)
+
+    def will_run(spec: StepSpec) -> bool:
+        idx = pipeline.index(spec)
+        if start_at is not None and idx < _index_of(start_at):
+            return False
+        if stop_after is not None and idx > _index_of(stop_after):
+            return False
+        if spec.optional and skip_optional:
+            return False
+        return True
+
+    def primary_agent_for(spec: StepSpec) -> str:
+        return _adapter_for_agent(
+            resolve_agent(spec.name, cli_overrides, cycle_config),
+            spec,
+        ).name
+
+    plan = [
+        (s.name, primary_agent_for(s), s.permission_mode)
+        for s in pipeline
+        if will_run(s)
+    ]
+    default_agent = cycle_config.default
+    logging.info(
+        "Execution plan (story=%s, default=%s): %s",
+        story_id,
+        default_agent,
+        ", ".join(f"{name}->{agent}[{perm}]" for name, agent, perm in plan),
+    )
+    writers = [name for name, _, perm in plan if perm == WRITE]
+    if allow_dangerous and writers:
+        logging.warning(
+            "DANGEROUS BYPASS ENABLED (--allow-dangerous-bypass): write steps %s will run "
+            "with each agent's full sandbox/approval bypass.",
+            ", ".join(writers),
+        )
+
+    summary_path = events_dir.parent / "summary.json"
+    started_at = datetime.now(timezone.utc).isoformat()
+    states: list[StepState] = []
+
+    def persist(final_status: str) -> None:
+        if dry_run:
+            return
+        write_run_summary(
+            summary_path,
+            story_id=story_id,
+            started_at=started_at,
+            finished_at=datetime.now(timezone.utc).isoformat(),
+            final_status=final_status,
+            states=states,
+        )
+
+    started = start_at is None
+    for spec in pipeline:
+        if not started:
+            if spec.name == start_at:
+                started = True
+            else:
+                logging.info("step=%s SKIPPED (before --start-at)", spec.name)
+                continue
+        if spec.optional and skip_optional:
+            logging.info("step=%s SKIPPED (optional, --skip-optional)", spec.name)
+            continue
+
+        state = StepState(
+            spec=spec,
+            agent=primary_agent_for(spec),
+        )
+        states.append(state)
+        ok = run_step(
+            state,
+            story_id=story_id,
+            cycle_config=cycle_config,
+            cli_overrides=cli_overrides,
+            max_attempts=max_attempts,
+            extra_args=extra_args,
+            timeout=timeout,
+            dry_run=dry_run,
+            quiet=quiet,
+            allow_dangerous=allow_dangerous,
+            events_dir=events_dir,
+        )
+        if not ok:
+            logging.error("Pipeline halted at step=%s for story=%s", spec.name, story_id)
+            persist("failed")
+            return 1
+
+        if stop_after is not None and spec.name == stop_after:
+            logging.info("step=%s reached --stop-after; stopping cleanly.", spec.name)
+            persist("stopped")
+            return 0
+
+    logging.info("Pipeline complete for story=%s", story_id)
+    persist("completed")
+    return 0

@@ -1,0 +1,89 @@
+"""Small helpers for logging previews and path display."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Optional
+
+from .constants import PROJECT_ROOT
+
+
+def truncate(s: str, n: int = 100) -> str:
+    s = " ".join(s.split())
+    return s if len(s) <= n else s[: n - 1] + "…"
+
+
+def repo_rel(path: Optional[Path]) -> Optional[str]:
+    """Path as a repo-root-relative string (or absolute if outside the repo)."""
+    if path is None:
+        return None
+    try:
+        return str(path.resolve().relative_to(PROJECT_ROOT))
+    except ValueError:
+        return str(path)
+
+
+def tool_summary(tool_input: dict) -> str:
+    """Most informative field of a tool_use input, for a one-line preview."""
+    for key in ("file_path", "path", "notebook_path", "command", "pattern", "query", "url"):
+        val = tool_input.get(key)
+        if isinstance(val, str) and val:
+            if key in ("file_path", "path", "notebook_path"):
+                val = val.rsplit("/", 1)[-1]
+            return truncate(val, 60)
+    return ""
+
+
+def assistant_lines(event: dict) -> list[str]:
+    """Progress lines for a claude/cursor `assistant` message event."""
+    lines: list[str] = []
+    for block in event.get("message", {}).get("content", []):
+        if block.get("type") == "text":
+            text = block.get("text", "").strip()
+            if text:
+                lines.append(f"  [text] {truncate(text)}")
+        elif block.get("type") == "tool_use":
+            name = block.get("name", "tool")
+            lines.append(f"  [tool] {name} {tool_summary(block.get('input') or {})}".rstrip())
+    return lines
+
+
+def quote_shell_arg(s: str) -> str:
+    return f'"{s}"' if " " in s else s
+
+
+def record_stream_error(acc, event: dict) -> Optional[str]:
+    """Capture error text from a stream error event; return the message for logging."""
+    from .models import NormalizedResult
+
+    assert isinstance(acc, NormalizedResult)
+    acc.is_error = True
+    message = event.get("message")
+    if not isinstance(message, str) or not message.strip():
+        err = event.get("error")
+        if isinstance(err, dict):
+            message = err.get("message")
+    if isinstance(message, str) and message.strip():
+        acc.error_text = message.strip()
+    return acc.error_text
+
+
+def agent_failure_message(
+    adapter_name: str,
+    acc,
+    *,
+    stderr_text: str = "",
+    exit_code: Optional[int] = None,
+) -> str:
+    """Build a single failure string for verdict parsing (incl. quota detection)."""
+    parts: list[str] = []
+    if acc.error_text:
+        parts.append(acc.error_text.strip())
+    stderr = (stderr_text or "").strip()
+    if stderr:
+        parts.append(stderr[:500])
+    if parts:
+        return f"{adapter_name} failed: {' | '.join(parts)}"
+    if exit_code is not None:
+        return f"{adapter_name} exited {exit_code}"
+    return f"{adapter_name} reported an error"

@@ -1,0 +1,56 @@
+{
+  "project": "Ibiza",
+  "default": "cursor",
+  "skills": {
+    "bmad-create-story": "codex",
+    "bmad-testarch-atdd": "codex",
+    "bmad-dev-story": "cursor",
+    "bmad-testarch-automate": "cursor",
+    "bmad-testarch-trace": "codex",
+    "bmad-code-review": "claude"
+  },
+  "pipeline": [
+    {
+      "name": "bmad-create-story",
+      "resumable": false,
+      "optional": false,
+      "permission_mode": "write",
+      "prompt": "Run bmad-create-story for story {story_id}. Produce the story file including the ## Testing & Validation section and the planned validation matrix rows."
+    },
+    {
+      "name": "bmad-testarch-atdd",
+      "resumable": false,
+      "optional": true,
+      "permission_mode": "write",
+      "prompt": "Run bmad-testarch-atdd for story {story_id}. Scaffold the P0 red-phase acceptance tests before development."
+    },
+    {
+      "name": "bmad-dev-story",
+      "resumable": true,
+      "optional": false,
+      "permission_mode": "write",
+      "prompt": "Run bmad-dev-story to implement story {story_id} following its spec file."
+    },
+    {
+      "name": "bmad-code-review",
+      "resumable": true,
+      "optional": false,
+      "permission_mode": "write",
+      "prompt": "Run bmad-code-review for story {story_id} now that the implementation is ready for review. HEADLESS ORCHESTRATOR MODE: write Review Findings to the story file. For each [Review][Decision] finding, choose the best fix aligned with project-context.md, architecture, and story ACs; record a one-line rationale; reclassify as [Review][Patch] or dismiss—do NOT HALT. Auto-select option 1 (Apply every patch) for patch findings: implement fixes in ../ibiza-api and ../ibiza-web, check off each item in the story file. Leave [Review][Defer] items as-is. If all decision and patch items are resolved, set story status to done and sync sprint-status.yaml; only use in-progress if a patch could not be applied. Do NOT HALT for user input. Emit BMAD_VERDICT pass when clean; pass_with_actions only when apply-all genuinely failed partway."
+    },
+    {
+      "name": "bmad-testarch-automate",
+      "resumable": false,
+      "optional": false,
+      "permission_mode": "write",
+      "prompt": "Run bmad-testarch-automate (Create) for story {story_id} to fill in the validation tests."
+    },
+    {
+      "name": "bmad-testarch-trace",
+      "resumable": false,
+      "optional": false,
+      "permission_mode": "write",
+      "prompt": "Run bmad-testarch-trace for story {story_id} to produce the traceability JSON and the quality gate decision."
+    }
+  ]
+}
