@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import shutil
 from pathlib import Path
 from typing import Optional
 
@@ -50,6 +52,20 @@ def assistant_lines(event: dict) -> list[str]:
 
 def quote_shell_arg(s: str) -> str:
     return f'"{s}"' if " " in s else s
+
+
+def prompt_sha256(prompt: str) -> str:
+    return hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+
+
+def command_preview(cmd: list[str], prompt: str, prompt_hash: str) -> list[str]:
+    """Return argv with the giant prompt replaced by a stable hash placeholder."""
+    placeholder = f"<prompt sha256={prompt_hash}>"
+    return [placeholder if part == prompt else part for part in cmd]
+
+
+def executable_path(command_name: str) -> Optional[str]:
+    return shutil.which(command_name)
 
 
 def record_stream_error(acc, event: dict) -> Optional[str]:

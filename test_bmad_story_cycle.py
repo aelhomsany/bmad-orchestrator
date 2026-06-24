@@ -11,9 +11,12 @@ Or under pytest:                     pytest bmad-orchestrator/test_bmad_story_cy
 from __future__ import annotations
 
 import json
+import logging
+import os
 import shutil
 import sys
 import tempfile
+import textwrap
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -35,14 +38,18 @@ from bmad_story_cycle import (  # noqa: E402
     StepSpec,
     StepState,
     Verdict,
+    failed_step_from_summary,
     decide_retry,
     interactive_prompt_reason,
     load_story_cycle_config,
+    run_agent,
+    run_doctor,
     parse_verdict,
     render_prompt,
     resolve_agent_candidates,
     run_pipeline,
     run_step,
+    story_id_from_summary,
 )
 from bmad_story_cycle.constants import is_quota_exhausted  # noqa: E402
 
@@ -69,6 +76,32 @@ def _all_command_variants():
         yield adapter, _build(adapter, READONLY)
         yield adapter, _build(adapter, WRITE)
         yield adapter, _build(adapter, WRITE, allow_dangerous=True)
+
+
+def _assert_system_exit_contains(fn, text: str):
+    try:
+        fn()
+    except SystemExit as exc:
+        assert text in str(exc), str(exc)
+    else:
+        raise AssertionError("expected SystemExit")
+
+
+def _write_fake_exe(path: Path, body: str) -> None:
+    path.write_text("#!/usr/bin/env python3\n" + textwrap.dedent(body).lstrip())
+    path.chmod(0o755)
+
+
+class _TempPath:
+    def __init__(self, path: Path):
+        self.path = path
+        self.old_path = os.environ.get("PATH", "")
+
+    def __enter__(self):
+        os.environ["PATH"] = str(self.path) + os.pathsep + self.old_path
+
+    def __exit__(self, exc_type, exc, tb):
+        os.environ["PATH"] = self.old_path
 
 
 # --------------------------------------------------------------------------- #
@@ -118,6 +151,112 @@ def test_claude_permission_modes_are_noninteractive():
     # claude -p skips the workspace-trust dialog by design, so no trust flag is needed,
     # but it must be in print/headless mode.
     assert "-p" in _build(a, WRITE)
+
+
+# --------------------------------------------------------------------------- #
+# Subprocess integration with fake CLIs
+# --------------------------------------------------------------------------- #
+
+def test_run_agent_streams_fake_claude_cli_and_writes_events():
+    tmp = Path(tempfile.mkdtemp())
+    bindir = tmp / "bin"
+    bindir.mkdir()
+    _write_fake_exe(bindir / "claude", """
+        import json
+        import sys
+
+        if "--version" in sys.argv:
+            print("claude fake 1.0")
+            raise SystemExit(0)
+
+        print(json.dumps({"type": "system", "subtype": "init", "session_id": "sess-int"}), flush=True)
+        print(json.dumps({
+            "type": "result",
+            "session_id": "sess-int",
+            "result": "BMAD_VERDICT={\\"status\\":\\"pass\\"}",
+            "is_error": False,
+        }), flush=True)
+    """)
+    events_path = tmp / "events.jsonl"
+    try:
+        with _TempPath(bindir):
+            session_id, verdict, exit_code = run_agent(
+                ClaudeAdapter(),
+                "prompt",
+                cwd=tmp,
+                resume_session_id=None,
+                permission_mode=WRITE,
+                allow_dangerous=False,
+                extra_args=[],
+                timeout=5,
+                dry_run=False,
+                quiet=True,
+                events_path=events_path,
+            )
+        assert session_id == "sess-int"
+        assert verdict.passed
+        assert exit_code == 0
+        assert "sess-int" in events_path.read_text()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_run_agent_detects_fake_interactive_prompt():
+    tmp = Path(tempfile.mkdtemp())
+    bindir = tmp / "bin"
+    bindir.mkdir()
+    _write_fake_exe(bindir / "claude", """
+        print("Proceed? (y/n)", flush=True)
+    """)
+    try:
+        with _TempPath(bindir):
+            _, verdict, exit_code = run_agent(
+                ClaudeAdapter(),
+                "prompt",
+                cwd=tmp,
+                resume_session_id=None,
+                permission_mode=WRITE,
+                allow_dangerous=False,
+                extra_args=[],
+                timeout=5,
+                dry_run=False,
+                quiet=True,
+                events_path=None,
+            )
+        assert not verdict.passed
+        assert "interactive approval" in verdict.message
+        assert exit_code == 0
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_doctor_passes_with_configured_fake_cli():
+    tmp = Path(tempfile.mkdtemp())
+    bindir = tmp / "bin"
+    bindir.mkdir()
+    _write_fake_exe(bindir / "claude", """
+        import sys
+        if "--version" in sys.argv:
+            print("claude fake 1.0")
+    """)
+    cfg = StoryCycleConfig(
+        default="claude",
+        skills={"bmad-dev-story": "claude"},
+        pipeline=[
+            StepSpec(
+                name="bmad-dev-story",
+                resumable=False,
+                optional=False,
+                permission_mode=WRITE,
+                prompt="Run story {story_id}.",
+            )
+        ],
+    )
+    try:
+        with _TempPath(bindir):
+            assert run_doctor(cycle_config=cfg, cli_overrides={}, project_root=tmp) == 0
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -591,7 +730,11 @@ def test_summary_json_shape_and_fields():
     _, summary = _run_pipeline_with_stub(
         stub, start_at="bmad-create-story", stop_after="bmad-create-story"
     )
-    assert set(summary) >= {"story_id", "started_at", "finished_at", "final_status", "steps"}
+    assert set(summary) >= {
+        "story_id", "project_root", "started_at", "finished_at", "final_status",
+        "config", "steps",
+    }
+    assert summary["config"]["pipeline"][0]["name"] == "bmad-create-story"
     step = summary["steps"][0]
     assert step["skill"] == "bmad-create-story"
     assert step["agent"]  # an agent name was recorded
@@ -600,11 +743,15 @@ def test_summary_json_shape_and_fields():
     for key in (
         "attempt", "mode", "agent", "session_id", "resumed_from_session_id", "event_file",
         "verdict", "reason_class", "message", "exit_code", "retry_decision",
+        "started_at", "finished_at", "duration_seconds", "prompt_sha256", "cwd",
+        "executable", "command",
     ):
         assert key in att, f"summary attempt missing '{key}'"
     assert att["attempt"] == 1 and att["mode"] == "fresh"
     assert att["verdict"] == "pass" and att["retry_decision"] == "initial"
     assert att["exit_code"] == 0
+    assert len(att["prompt_sha256"]) == 64
+    assert any(str(part).startswith("<prompt sha256=") for part in att["command"])
 
 
 def test_project_root_controls_agent_cwd_and_summary_location():
@@ -700,6 +847,64 @@ def test_config_variables_render_into_prompts():
         assert prompt == "Review story 3-8 in Acme: apps/api, apps/web."
 
 
+def test_config_rejects_duplicate_pipeline_steps():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        cfg_path = Path(tmpdir) / "bmad_agents.json"
+        cfg_path.write_text(json.dumps({
+            "pipeline": [
+                {"name": "bmad-dev-story", "prompt": "Run story {story_id}."},
+                {"name": "bmad-dev-story", "prompt": "Run story {story_id} again."},
+            ],
+        }))
+        _assert_system_exit_contains(
+            lambda: load_story_cycle_config(cfg_path),
+            "duplicate pipeline step",
+        )
+
+
+def test_config_rejects_unknown_top_level_key():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        cfg_path = Path(tmpdir) / "bmad_agents.json"
+        cfg_path.write_text(json.dumps({"banana": True}))
+        _assert_system_exit_contains(
+            lambda: load_story_cycle_config(cfg_path),
+            "unknown top-level key",
+        )
+
+
+def test_config_rejects_non_boolean_step_flags():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        cfg_path = Path(tmpdir) / "bmad_agents.json"
+        cfg_path.write_text(json.dumps({
+            "pipeline": [
+                {
+                    "name": "bmad-dev-story",
+                    "resumable": "yes",
+                    "prompt": "Run story {story_id}.",
+                },
+            ],
+        }))
+        _assert_system_exit_contains(
+            lambda: load_story_cycle_config(cfg_path),
+            "'resumable' must be true or false",
+        )
+
+
+def test_config_rejects_skill_not_in_pipeline():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        cfg_path = Path(tmpdir) / "bmad_agents.json"
+        cfg_path.write_text(json.dumps({
+            "skills": {"not-a-step": "claude"},
+            "pipeline": [
+                {"name": "bmad-dev-story", "prompt": "Run story {story_id}."},
+            ],
+        }))
+        _assert_system_exit_contains(
+            lambda: load_story_cycle_config(cfg_path),
+            "skills references step",
+        )
+
+
 def test_pipeline_runs_custom_config_steps():
     custom = [
         bsc.StepSpec(
@@ -724,11 +929,107 @@ def test_pipeline_runs_custom_config_steps():
     assert summary["final_status"] == "completed"
 
 
+def test_recovery_extracts_failed_step_and_story_id():
+    summary = {
+        "story_id": "3-8",
+        "steps": [
+            {"skill": "bmad-create-story", "final_status": "passed"},
+            {"skill": "bmad-dev-story", "final_status": "failed"},
+        ],
+    }
+    path = Path("summary.json")
+    assert story_id_from_summary(summary, path) == "3-8"
+    assert failed_step_from_summary(summary, path) == "bmad-dev-story"
+
+
+def test_cli_rerun_step_maps_to_start_and_stop():
+    import bmad_story_cycle.cli as cli_module
+
+    tmp = Path(tempfile.mkdtemp())
+    cfg_path = tmp / "bmad_agents.json"
+    cfg_path.write_text(json.dumps({
+        "default": "claude",
+        "pipeline": [
+            {"name": "bmad-dev-story", "prompt": "Run story {story_id}."},
+        ],
+    }))
+    captured = {}
+
+    def fake_run_pipeline(story_id, **kwargs):
+        captured["story_id"] = story_id
+        captured.update(kwargs)
+        return 0
+
+    saved = cli_module.run_pipeline
+    cli_module.run_pipeline = fake_run_pipeline
+    try:
+        rc = cli_module.main([
+            "3-8",
+            "--agent-config", str(cfg_path),
+            "--rerun-step", "bmad-dev-story",
+        ])
+        assert rc == 0
+        assert captured["story_id"] == "3-8"
+        assert captured["start_at"] == "bmad-dev-story"
+        assert captured["stop_after"] == "bmad-dev-story"
+    finally:
+        cli_module.run_pipeline = saved
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_cli_retry_failed_from_summary_starts_at_failed_step():
+    import bmad_story_cycle.cli as cli_module
+
+    tmp = Path(tempfile.mkdtemp())
+    project_root = tmp / "project"
+    project_root.mkdir()
+    cfg_path = tmp / "bmad_agents.json"
+    cfg_path.write_text(json.dumps({
+        "default": "claude",
+        "pipeline": [
+            {"name": "bmad-create-story", "prompt": "Create story {story_id}."},
+            {"name": "bmad-dev-story", "prompt": "Run story {story_id}."},
+        ],
+    }))
+    summary_path = tmp / "summary.json"
+    summary_path.write_text(json.dumps({
+        "story_id": "3-8",
+        "project_root": str(project_root),
+        "steps": [
+            {"skill": "bmad-create-story", "final_status": "passed"},
+            {"skill": "bmad-dev-story", "final_status": "failed"},
+        ],
+    }))
+    captured = {}
+
+    def fake_run_pipeline(story_id, **kwargs):
+        captured["story_id"] = story_id
+        captured.update(kwargs)
+        return 0
+
+    saved = cli_module.run_pipeline
+    cli_module.run_pipeline = fake_run_pipeline
+    try:
+        rc = cli_module.main([
+            "--agent-config", str(cfg_path),
+            "--retry-failed-from-summary", str(summary_path),
+        ])
+        assert rc == 0
+        assert captured["story_id"] == "3-8"
+        assert captured["start_at"] == "bmad-dev-story"
+        assert captured["stop_after"] is None
+        assert captured["project_root"] == project_root
+    finally:
+        cli_module.run_pipeline = saved
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 # --------------------------------------------------------------------------- #
 # Standalone runner (so this works without pytest installed)
 # --------------------------------------------------------------------------- #
 
 def _main() -> int:
+    logging.disable(logging.CRITICAL)
     tests = sorted(
         (name, obj)
         for name, obj in globals().items()

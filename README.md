@@ -6,16 +6,30 @@ from any BMad-dependent repository by pointing it at that repository with
 
 ## Quick start
 
+Install the orchestrator in editable mode while developing it:
+
+```bash
+python3 -m pip install -e /path/to/bmad-orchestrator
+```
+
 From the BMad-dependent repo you want agents to edit:
 
 ```bash
-python3 /path/to/bmad-orchestrator/bmad_story_cycle.py <story-id> \
+bmad-story-cycle <story-id> \
   --project-root . \
   --agent-config ./bmad_agents.json \
   --dry-run
 ```
 
 Run the pipeline for real:
+
+```bash
+bmad-story-cycle <story-id> \
+  --project-root . \
+  --agent-config ./bmad_agents.json
+```
+
+The legacy script entry point still works:
 
 ```bash
 python3 /path/to/bmad-orchestrator/bmad_story_cycle.py <story-id> \
@@ -27,6 +41,14 @@ Run tests for this orchestrator:
 
 ```bash
 python3 /path/to/bmad-orchestrator/test_bmad_story_cycle.py
+```
+
+Check local agent CLI availability before running a story:
+
+```bash
+bmad-story-cycle --doctor \
+  --project-root . \
+  --agent-config ./bmad_agents.json
 ```
 
 ## Project Config
@@ -65,6 +87,11 @@ Prompt templates can use:
 - `{project}`: the config project label
 - Any key under `variables`, such as `{code_paths}`
 
+Config is validated before a run starts. Unknown top-level keys, unknown pipeline
+entry keys, duplicate step names, non-boolean `resumable`/`optional` values, invalid
+agents, stale `skills` mappings, and unknown prompt variables fail fast with a
+specific error message.
+
 Example custom prompt:
 
 ```json
@@ -82,17 +109,16 @@ Example custom prompt:
 Run exactly one step:
 
 ```bash
-python3 /path/to/bmad-orchestrator/bmad_story_cycle.py 3-7 \
+bmad-story-cycle 3-7 \
   --project-root . \
   --agent-config ./bmad_agents.json \
-  --start-at bmad-dev-story \
-  --stop-after bmad-dev-story
+  --rerun-step bmad-dev-story
 ```
 
 Skip optional steps:
 
 ```bash
-python3 /path/to/bmad-orchestrator/bmad_story_cycle.py 3-7 \
+bmad-story-cycle 3-7 \
   --project-root . \
   --agent-config ./bmad_agents.json \
   --skip-optional
@@ -101,10 +127,18 @@ python3 /path/to/bmad-orchestrator/bmad_story_cycle.py 3-7 \
 Override an agent for one run:
 
 ```bash
-python3 /path/to/bmad-orchestrator/bmad_story_cycle.py 3-7 \
+bmad-story-cycle 3-7 \
   --project-root . \
   --agent-config ./bmad_agents.json \
   --agent bmad-dev-story=codex
+```
+
+Retry a failed run from the failed step recorded in `summary.json`:
+
+```bash
+bmad-story-cycle \
+  --agent-config ./bmad_agents.json \
+  --retry-failed-from-summary .bmad/runs/3-7/summary.json
 ```
 
 ## Layout
@@ -113,6 +147,7 @@ python3 /path/to/bmad-orchestrator/bmad_story_cycle.py 3-7 \
 |------|---------|
 | `bmad_agents.json` | Generic example config: project name, variables, agent routing, pipeline steps |
 | `bmad_story_cycle.py` | CLI entry point |
+| `pyproject.toml` | Installable package metadata and `bmad-story-cycle` console script |
 | `bmad_story_cycle/` | Python package (see `bmad_story_cycle/README.md`) |
 | `test_bmad_story_cycle.py` | Unit tests |
 
@@ -122,3 +157,7 @@ Run artifacts are written under the target project root:
 .bmad/runs/<story-id>/events/*.jsonl
 .bmad/runs/<story-id>/summary.json
 ```
+
+`summary.json` includes the story id, project root, config snapshot, final status,
+per-step status, per-attempt timing, exit code, prompt SHA-256, command preview with
+the prompt redacted, executable path, and event file path.
