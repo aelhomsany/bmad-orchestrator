@@ -11,6 +11,7 @@ from .base import Adapter
 
 class CursorAdapter(Adapter):
     name = "cursor"
+    executable = "cursor-agent"
     supports_resume = True
     write_verified = True
 

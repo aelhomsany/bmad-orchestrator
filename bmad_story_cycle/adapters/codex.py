@@ -11,6 +11,7 @@ from .base import Adapter
 
 class CodexAdapter(Adapter):
     name = "codex"
+    executable = "codex"
     supports_resume = False
     write_verified = True
 

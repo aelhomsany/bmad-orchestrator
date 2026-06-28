@@ -43,6 +43,15 @@ class Attempt:
     event_file: Optional[str] = None
     exit_code: Optional[int] = None
     retry_decision: str = "initial"
+    started_at: Optional[str] = None
+    finished_at: Optional[str] = None
+    duration_seconds: Optional[float] = None
+    prompt_sha256: Optional[str] = None
+    prompt_chars: Optional[int] = None
+    prompt_tokens_estimate: Optional[int] = None
+    cwd: Optional[str] = None
+    executable: Optional[str] = None
+    command: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         fail = not self.verdict.passed
@@ -58,6 +67,15 @@ class Attempt:
             "message": self.verdict.message if fail else "",
             "exit_code": self.exit_code,
             "retry_decision": self.retry_decision,
+            "started_at": self.started_at,
+            "finished_at": self.finished_at,
+            "duration_seconds": self.duration_seconds,
+            "prompt_sha256": self.prompt_sha256,
+            "prompt_chars": self.prompt_chars,
+            "prompt_tokens_estimate": self.prompt_tokens_estimate,
+            "cwd": self.cwd,
+            "executable": self.executable,
+            "command": self.command,
         }
 
 

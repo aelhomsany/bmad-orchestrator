@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from time import perf_counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -13,7 +14,9 @@ from .adapters.base import Adapter
 from .config import StoryCycleConfig, resolve_agent, resolve_agent_candidates
 from .constants import (
     CODE_REVIEW_STEP,
+    HARNESS_VERDICT_INSTRUCTION,
     HEADLESS_CODE_REVIEW_APPLY_ALL_RETRY_NOTE,
+    PROMPT_MODE_HARNESS,
     PROJECT_ROOT,
     VERDICT_INSTRUCTION,
     WRITE,
@@ -22,7 +25,14 @@ from .constants import (
 from .models import Attempt, StepSpec, StepState
 from .retry import decide_retry
 from .runner import run_agent
-from .utils import repo_rel
+from .utils import (
+    command_preview,
+    estimate_tokens,
+    executable_path,
+    prompt_sha256,
+    repo_rel,
+    resolve_story_file,
+)
 
 
 def _adapter_for_agent(agent_name: str, spec: StepSpec) -> Adapter:
@@ -37,7 +47,78 @@ def _adapter_for_agent(agent_name: str, spec: StepSpec) -> Adapter:
     return adapter
 
 
-def render_prompt(spec: StepSpec, story_id: str, cycle_config: StoryCycleConfig) -> str:
+def prompt_values(
+    story_id: str,
+    cycle_config: StoryCycleConfig,
+    *,
+    project_root: Optional[Path] = None,
+) -> dict:
+    values = {
+        "story_id": story_id,
+        "project": cycle_config.project,
+        **cycle_config.variables,
+    }
+    if project_root is not None:
+        story_file = resolve_story_file(story_id, project_root)
+        values["story_file"] = repo_rel(story_file, root=project_root) or ""
+    else:
+        values["story_file"] = cycle_config.variables.get("story_file", "")
+    return values
+
+
+def render_prompt(
+    spec: StepSpec,
+    story_id: str,
+    cycle_config: StoryCycleConfig,
+    *,
+    project_root: Optional[Path] = None,
+) -> str:
+    values = prompt_values(story_id, cycle_config, project_root=project_root)
+    try:
+        return spec.prompt.format(**values)
+    except KeyError as exc:
+        missing = exc.args[0]
+        raise SystemExit(
+            f"step {spec.name}: prompt references undefined variable {{{missing}}}"
+        ) from exc
+
+
+def render_agent_prompt(
+    spec: StepSpec,
+    story_id: str,
+    cycle_config: StoryCycleConfig,
+    *,
+    project_root: Optional[Path] = None,
+    prompt_mode: Optional[str] = None,
+) -> str:
+    values = prompt_values(story_id, cycle_config, project_root=project_root)
+    mode = prompt_mode or cycle_config.prompt_mode
+    intent = render_prompt(spec, story_id, cycle_config, project_root=project_root)
+
+    if mode == PROMPT_MODE_HARNESS:
+        lines = [
+            "headless: true",
+            f"skill: {spec.name}",
+            f"story_id: {story_id}",
+            f"project: {cycle_config.project}",
+        ]
+        for key in sorted(cycle_config.variables):
+            value = values.get(key)
+            if value:
+                lines.append(f"{key}: {value}")
+        if values.get("story_file"):
+            lines.append(f"story_file: {values['story_file']}")
+        lines.extend([
+            f"intent: {intent}",
+            f"final_output: {HARNESS_VERDICT_INSTRUCTION}",
+        ])
+        return "\n".join(lines)
+
+    return intent + VERDICT_INSTRUCTION
+
+
+def _legacy_render_prompt(spec: StepSpec, story_id: str, cycle_config: StoryCycleConfig) -> str:
+    """Backward-compatible wrapper for older imports/tests."""
     values = {
         "story_id": story_id,
         "project": cycle_config.project,
@@ -50,6 +131,28 @@ def render_prompt(spec: StepSpec, story_id: str, cycle_config: StoryCycleConfig)
         raise SystemExit(
             f"step {spec.name}: prompt references undefined variable {{{missing}}}"
         ) from exc
+
+
+def config_snapshot(cycle_config: StoryCycleConfig) -> dict:
+    return {
+        "project": cycle_config.project,
+        "default": cycle_config.default,
+        "variables": dict(cycle_config.variables),
+        "skills": dict(cycle_config.skills),
+        "prompt_mode": cycle_config.prompt_mode,
+        "no_events": cycle_config.no_events,
+        "preflight": cycle_config.preflight,
+        "pipeline": [
+            {
+                "name": spec.name,
+                "resumable": spec.resumable,
+                "optional": spec.optional,
+                "permission_mode": spec.permission_mode,
+                "prompt": spec.prompt,
+            }
+            for spec in cycle_config.pipeline
+        ],
+    }
 
 
 def run_step(
@@ -68,7 +171,12 @@ def run_step(
     project_root: Path,
 ) -> bool:
     spec = state.spec
-    base_prompt = render_prompt(spec, story_id, cycle_config) + VERDICT_INSTRUCTION
+    base_prompt = render_agent_prompt(
+        spec,
+        story_id,
+        cycle_config,
+        project_root=project_root,
+    )
 
     attempt_no = 0
     apply_all_retry_used = False
@@ -131,6 +239,20 @@ def run_step(
         adapter = _adapter_for_agent(agent_name, spec)
         eff_extra = extra_args if adapter.name == "claude" else []
         prompt = base_prompt + (note or "")
+        prompt_hash = prompt_sha256(prompt)
+        prompt_chars = len(prompt)
+        prompt_tokens_estimate = estimate_tokens(prompt)
+        cmd_preview = command_preview(
+            adapter.build_command(
+                prompt,
+                resume_session_id=resume_id if adapter.supports_resume else None,
+                permission_mode=spec.permission_mode,
+                allow_dangerous=allow_dangerous,
+                extra_args=eff_extra,
+            ),
+            prompt,
+            prompt_hash,
+        )
         events_path = (
             events_dir / f"{adapter.name}-{spec.name}-a{attempt_no}.jsonl"
             if events_dir is not None
@@ -138,15 +260,19 @@ def run_step(
         )
 
         logging.info(
-            "step=%s agent=%s attempt=%d/%d mode=%s%s",
+            "step=%s agent=%s attempt=%d/%d mode=%s prompt_chars=%d prompt_tokens_est=%d%s",
             spec.name,
             adapter.name,
             attempt_no,
             max_attempts,
             mode,
+            prompt_chars,
+            prompt_tokens_estimate,
             f" resume={resume_id}" if resume_id else "",
         )
 
+        attempt_started = datetime.now(timezone.utc)
+        started_perf = perf_counter()
         session_id, verdict, exit_code = run_agent(
             adapter,
             prompt,
@@ -160,6 +286,8 @@ def run_step(
             quiet=quiet,
             events_path=events_path,
         )
+        attempt_finished = datetime.now(timezone.utc)
+        duration_seconds = round(perf_counter() - started_perf, 3)
 
         logging.info(
             "step=%s attempt=%d session_id=%s verdict=%s%s",
@@ -199,6 +327,15 @@ def run_step(
             event_file=repo_rel(events_path),
             exit_code=exit_code,
             retry_decision=retry_decision,
+            started_at=attempt_started.isoformat(),
+            finished_at=attempt_finished.isoformat(),
+            duration_seconds=duration_seconds,
+            prompt_sha256=prompt_hash,
+            prompt_chars=prompt_chars,
+            prompt_tokens_estimate=prompt_tokens_estimate,
+            cwd=str(project_root),
+            executable=executable_path(cmd_preview[0]),
+            command=cmd_preview,
         ))
 
         if verdict.passed:
@@ -226,12 +363,15 @@ def write_run_summary(
     final_status: str,
     states: list[StepState],
     project_root: Path,
+    cycle_config: StoryCycleConfig,
 ) -> None:
     summary = {
         "story_id": story_id,
+        "project_root": str(project_root),
         "started_at": started_at,
         "finished_at": finished_at,
         "final_status": final_status,
+        "config": config_snapshot(cycle_config),
         "steps": [s.to_dict() for s in states],
     }
     summary_path.parent.mkdir(parents=True, exist_ok=True)
@@ -253,11 +393,25 @@ def run_pipeline(
     cli_overrides: dict,
     cycle_config: StoryCycleConfig,
     allow_dangerous: bool,
+    no_events: bool = False,
     project_root: Optional[Path] = None,
 ) -> int:
     project_root = (project_root or PROJECT_ROOT).resolve()
     pipeline = cycle_config.pipeline
-    events_dir = project_root / ".bmad" / "runs" / story_id / "events"
+    events_dir = None if no_events or cycle_config.no_events else (
+        project_root / ".bmad" / "runs" / story_id / "events"
+    )
+
+    pipeline_names = [s.name for s in pipeline]
+    for label, step_name in (("--start-at", start_at), ("--stop-after", stop_after)):
+        if step_name is not None and step_name not in pipeline_names:
+            raise SystemExit(
+                f"{label} {step_name!r} is not in the configured pipeline: "
+                f"{', '.join(pipeline_names)}"
+            )
+    if start_at is not None and stop_after is not None:
+        if pipeline_names.index(start_at) > pipeline_names.index(stop_after):
+            raise SystemExit("--start-at must not come after --stop-after")
 
     def _index_of(name: str) -> int:
         return next(i for i, s in enumerate(pipeline) if s.name == name)
@@ -271,6 +425,14 @@ def run_pipeline(
         if spec.optional and skip_optional:
             return False
         return True
+
+    if cycle_config.preflight:
+        story_file = resolve_story_file(story_id, project_root)
+        planned_names = [s.name for s in pipeline if will_run(s)]
+        if story_file is None and any(name != "bmad-create-story" for name in planned_names):
+            raise SystemExit(
+                f"preflight: no story file found for {story_id} under {project_root}"
+            )
 
     def primary_agent_for(spec: StepSpec) -> str:
         return _adapter_for_agent(
@@ -298,7 +460,7 @@ def run_pipeline(
             ", ".join(writers),
         )
 
-    summary_path = events_dir.parent / "summary.json"
+    summary_path = project_root / ".bmad" / "runs" / story_id / "summary.json"
     started_at = datetime.now(timezone.utc).isoformat()
     states: list[StepState] = []
 
@@ -313,6 +475,7 @@ def run_pipeline(
             final_status=final_status,
             states=states,
             project_root=project_root,
+            cycle_config=cycle_config,
         )
 
     started = start_at is None

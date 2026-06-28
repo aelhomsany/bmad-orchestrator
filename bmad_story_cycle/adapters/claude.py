@@ -11,6 +11,7 @@ from .base import Adapter
 
 class ClaudeAdapter(Adapter):
     name = "claude"
+    executable = "claude"
     supports_resume = True
     write_verified = True
 

@@ -9,6 +9,8 @@ from ..models import NormalizedResult
 
 class Adapter:
     name: str = "adapter"
+    executable: str = "adapter"
+    version_args: tuple[str, ...] = ("--version",)
     supports_resume: bool = False
     write_verified: bool = False
     close_stdin: bool = True

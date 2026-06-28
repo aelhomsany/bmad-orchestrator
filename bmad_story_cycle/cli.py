@@ -10,7 +10,10 @@ from typing import Optional
 
 from .adapters import ADAPTERS
 from .config import DEFAULT_CONFIG_PATH, load_story_cycle_config
+from .constants import PROMPT_MODE_HARNESS
+from .doctor import run_doctor
 from .orchestrator import run_pipeline
+from .recovery import failed_step_from_summary, load_summary, story_id_from_summary
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -27,7 +30,28 @@ def main(argv: Optional[list[str]] = None) -> int:
             f"Run the {cycle_config.project} BMad story cycle with fresh-vs-resume retries."
         ),
     )
-    parser.add_argument("story_id", help='Story identifier, e.g. "3-7" or "3.7".')
+    parser.add_argument(
+        "story_id",
+        nargs="?",
+        help='Story identifier, e.g. "3-7" or "3.7". Not required with --doctor or '
+        "--retry-failed-from-summary.",
+    )
+    parser.add_argument(
+        "--doctor",
+        action="store_true",
+        help="Check configured agent CLIs, versions, and command shapes; do not run a story.",
+    )
+    parser.add_argument(
+        "--retry-failed-from-summary",
+        type=Path,
+        metavar="SUMMARY",
+        help="Load a previous summary.json and resume the pipeline from its failed step.",
+    )
+    parser.add_argument(
+        "--rerun-step",
+        choices=step_names,
+        help="Run exactly this step for the story (equivalent to --start-at and --stop-after).",
+    )
     parser.add_argument(
         "--skip-optional",
         action="store_true",
@@ -77,7 +101,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument(
         "--project-root",
         type=Path,
-        default=Path.cwd(),
+        default=None,
         help="BMad-dependent project root where agents run and .bmad/runs is written "
         "(default: current directory).",
     )
@@ -105,6 +129,21 @@ def main(argv: Optional[list[str]] = None) -> int:
         "--dry-run",
         action="store_true",
         help="Print the commands that would run; do not invoke any agent.",
+    )
+    parser.add_argument(
+        "--harness",
+        action="store_true",
+        help="Use compact headless prompt envelopes, default quiet output, and harness-friendly summaries.",
+    )
+    parser.add_argument(
+        "--preflight",
+        action="store_true",
+        help="Validate story-file prerequisites before invoking any agent.",
+    )
+    parser.add_argument(
+        "--no-events",
+        action="store_true",
+        help="Do not write per-attempt raw JSONL event streams; summary.json is still written.",
     )
     parser.add_argument(
         "--quiet",
@@ -142,18 +181,67 @@ def main(argv: Optional[list[str]] = None) -> int:
         handlers=handlers,
     )
 
+    project_root = args.project_root or Path.cwd()
+
+    if args.doctor:
+        return run_doctor(
+            cycle_config=cycle_config,
+            cli_overrides=cli_overrides,
+            project_root=project_root,
+        )
+
+    story_id = args.story_id
+    start_at = args.start_at
+    stop_after = args.stop_after
+
+    if args.retry_failed_from_summary:
+        if args.rerun_step:
+            parser.error("--retry-failed-from-summary cannot be combined with --rerun-step")
+        summary_path = args.retry_failed_from_summary
+        summary = load_summary(summary_path)
+        summary_story_id = story_id_from_summary(summary, summary_path)
+        failed_step = failed_step_from_summary(summary, summary_path)
+        if story_id is not None and story_id != summary_story_id:
+            parser.error(
+                f"story_id {story_id!r} does not match summary story_id {summary_story_id!r}"
+            )
+        if start_at is not None or stop_after is not None:
+            parser.error("--retry-failed-from-summary cannot be combined with --start-at/--stop-after")
+        story_id = summary_story_id
+        start_at = failed_step
+        if args.project_root is None and isinstance(summary.get("project_root"), str):
+            project_root = Path(summary["project_root"])
+
+    if args.rerun_step:
+        if start_at is not None or stop_after is not None:
+            parser.error("--rerun-step cannot be combined with --start-at/--stop-after")
+        start_at = args.rerun_step
+        stop_after = args.rerun_step
+
+    if story_id is None:
+        parser.error("story_id is required unless --doctor or --retry-failed-from-summary is used")
+
+    if args.harness:
+        cycle_config.prompt_mode = PROMPT_MODE_HARNESS
+    if args.preflight:
+        cycle_config.preflight = True
+    if args.no_events:
+        cycle_config.no_events = True
+    quiet = args.quiet or args.harness
+
     return run_pipeline(
-        args.story_id,
+        story_id,
         skip_optional=args.skip_optional,
-        start_at=args.start_at,
-        stop_after=args.stop_after,
+        start_at=start_at,
+        stop_after=stop_after,
         max_attempts=args.max_attempts,
         extra_args=args.extra_args,
         timeout=args.timeout,
         dry_run=args.dry_run,
-        quiet=args.quiet,
+        quiet=quiet,
         cli_overrides=cli_overrides,
         cycle_config=cycle_config,
         allow_dangerous=args.allow_dangerous_bypass,
-        project_root=args.project_root,
+        no_events=args.no_events,
+        project_root=project_root,
     )

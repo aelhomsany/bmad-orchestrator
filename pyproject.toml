@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bmad-story-cycle"
+version = "0.1.0"
+description = "Headless BMad story-cycle orchestrator for agent CLIs"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Proprietary" }
+authors = [
+  { name = "BMad Orchestrator Maintainers" }
+]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+]
+dependencies = []
+
+[project.scripts]
+bmad-story-cycle = "bmad_story_cycle.cli:main"
+
+[tool.setuptools]
+packages = ["bmad_story_cycle", "bmad_story_cycle.adapters"]
+
+[tool.setuptools.package-data]
+bmad_story_cycle = ["py.typed"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.pytest.ini_options]
+python_files = ["test_*.py"]
