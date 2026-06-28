@@ -28,6 +28,9 @@ from .config import (
 from .constants import (
     INCOMPLETE,
     INTERACTIVE_PROMPT_MARKERS,
+    PROMPT_MODE_HARNESS,
+    PROMPT_MODE_LEGACY,
+    PROMPT_MODES,
     PROJECT_ROOT,
     READONLY,
     VERDICT_INSTRUCTION,
@@ -39,7 +42,14 @@ from .constants import (
 from .defaults import DEFAULT_PIPELINE, PIPELINE
 from .doctor import configured_agent_names, run_doctor
 from .models import Attempt, NormalizedResult, RetryPlan, StepSpec, StepState, Verdict
-from .orchestrator import config_snapshot, render_prompt, run_pipeline, run_step, write_run_summary
+from .orchestrator import (
+    config_snapshot,
+    render_agent_prompt,
+    render_prompt,
+    run_pipeline,
+    run_step,
+    write_run_summary,
+)
 from .recovery import failed_step_from_summary, load_summary, story_id_from_summary
 from .retry import decide_retry
 from .runner import run_agent
@@ -59,6 +69,9 @@ __all__ = [
     "INTERACTIVE_PROMPT_MARKERS",
     "NormalizedResult",
     "PIPELINE",
+    "PROMPT_MODE_HARNESS",
+    "PROMPT_MODE_LEGACY",
+    "PROMPT_MODES",
     "PROJECT_ROOT",
     "READONLY",
     "RetryPlan",
@@ -82,6 +95,7 @@ __all__ = [
     "parse_verdict",
     "resolve_agent",
     "resolve_agent_candidates",
+    "render_agent_prompt",
     "render_prompt",
     "run_doctor",
     "run_agent",

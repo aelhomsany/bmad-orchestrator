@@ -29,6 +29,15 @@ bmad-story-cycle <story-id> \
   --agent-config ./bmad_agents.json
 ```
 
+Run in compact harness mode to reduce orchestration tokens and suppress progress noise:
+
+```bash
+bmad-story-cycle <story-id> \
+  --project-root . \
+  --agent-config ./bmad_agents.json \
+  --harness
+```
+
 The legacy script entry point still works:
 
 ```bash
@@ -86,6 +95,21 @@ Prompt templates can use:
 - `{story_id}`: the CLI story identifier
 - `{project}`: the config project label
 - Any key under `variables`, such as `{code_paths}`
+- `{story_file}`: best-effort resolved story markdown path when a project root is known
+
+Set `"prompt_mode": "harness"` to render compact structured prompts:
+
+```text
+headless: true
+skill: bmad-dev-story
+story_id: 3-7
+project: My Product
+final_output: BMAD_VERDICT only
+```
+
+Harness mode keeps the orchestrator-side prompt contract small. Put durable behavior
+such as skip-HALT/headless facts and code-review apply-all rules in BMad skill config
+files instead of repeating them in every pipeline prompt.
 
 Config is validated before a run starts. Unknown top-level keys, unknown pipeline
 entry keys, duplicate step names, non-boolean `resumable`/`optional` values, invalid
@@ -141,6 +165,16 @@ bmad-story-cycle \
   --retry-failed-from-summary .bmad/runs/3-7/summary.json
 ```
 
+Automation controls:
+
+```bash
+bmad-story-cycle 3-7 --harness --preflight --no-events
+```
+
+- `--harness`: compact `headless: true` prompt envelope and quiet progress by default
+- `--preflight`: fail before agent tokens are spent if a non-create step has no story file
+- `--no-events`: skip raw JSONL event files while still writing `summary.json`
+
 ## Layout
 
 | Path | Purpose |
@@ -160,4 +194,5 @@ Run artifacts are written under the target project root:
 
 `summary.json` includes the story id, project root, config snapshot, final status,
 per-step status, per-attempt timing, exit code, prompt SHA-256, command preview with
-the prompt redacted, executable path, and event file path.
+the prompt redacted, prompt character/token estimates, executable path, and event file
+path.

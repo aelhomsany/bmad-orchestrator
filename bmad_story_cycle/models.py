@@ -47,6 +47,8 @@ class Attempt:
     finished_at: Optional[str] = None
     duration_seconds: Optional[float] = None
     prompt_sha256: Optional[str] = None
+    prompt_chars: Optional[int] = None
+    prompt_tokens_estimate: Optional[int] = None
     cwd: Optional[str] = None
     executable: Optional[str] = None
     command: list[str] = field(default_factory=list)
@@ -69,6 +71,8 @@ class Attempt:
             "finished_at": self.finished_at,
             "duration_seconds": self.duration_seconds,
             "prompt_sha256": self.prompt_sha256,
+            "prompt_chars": self.prompt_chars,
+            "prompt_tokens_estimate": self.prompt_tokens_estimate,
             "cwd": self.cwd,
             "executable": self.executable,
             "command": self.command,

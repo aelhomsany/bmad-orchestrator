@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .constants import HEADLESS_CODE_REVIEW_CONTRACT, WRITE
+from .constants import WRITE
 from .models import StepSpec
 
 DEFAULT_PIPELINE: list[StepSpec] = [
@@ -38,8 +38,7 @@ DEFAULT_PIPELINE: list[StepSpec] = [
         permission_mode=WRITE,
         prompt=(
             "Run bmad-code-review for story {story_id} now that the implementation is "
-            "ready for review. Target code paths: {code_paths}. "
-            + HEADLESS_CODE_REVIEW_CONTRACT
+            "ready for review. Target code paths: {code_paths}."
         ),
     ),
     StepSpec(

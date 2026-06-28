@@ -47,8 +47,8 @@ Per run: `.bmad/runs/<story-id>/events/*.jsonl` and `summary.json` under
 `--project-root`.
 
 `summary.json` records the config snapshot, project root, step states, attempt timing,
-exit codes, executable path, redacted command preview, prompt SHA-256, and event file
-path. Replay from the failed step with:
+exit codes, executable path, redacted command preview, prompt SHA-256, prompt
+character/token estimates, and event file path. Replay from the failed step with:
 
 ```bash
 bmad-story-cycle \
@@ -57,9 +57,9 @@ bmad-story-cycle \
 ```
 
 **Prompt variables:** `project` and `variables` in `bmad_agents.json` are available to
-pipeline prompt templates. Built-ins include `{story_id}` from the CLI and `{project}`
-from the config. Add project-specific values under `variables`, for example
-`{code_paths}`.
+pipeline prompt templates. Built-ins include `{story_id}` from the CLI, `{project}`
+from the config, and best-effort `{story_file}` when a project root is known. Add
+project-specific values under `variables`, for example `{code_paths}`.
 
 **Agent routing:** `skills` in `bmad_agents.json` sets each step's primary agent. The
 `default` agent is used when a skill has no explicit mapping and as the
@@ -69,6 +69,12 @@ orchestrator switches immediately without retrying the exhausted agent.
 **Config validation:** unknown config keys, duplicate step names, non-boolean step
 flags, invalid agents, stale `skills` mappings, and unknown prompt variables fail
 before any agent command starts.
+
+**Harness mode:** use `--harness` or `"prompt_mode": "harness"` for compact structured
+prompts with `headless: true`, skill/story fields, and a tiny `BMAD_VERDICT` contract.
+Use `--preflight` to fail before agent tokens are spent when a non-create step lacks a
+story file, and `--no-events` to skip raw JSONL event files while preserving
+`summary.json`.
 
 **Doctor check:** run `bmad-story-cycle --doctor --project-root <repo>
 --agent-config <repo>/bmad_agents.json` to verify that configured agent CLIs are

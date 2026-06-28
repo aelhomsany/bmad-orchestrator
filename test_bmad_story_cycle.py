@@ -45,6 +45,7 @@ from bmad_story_cycle import (  # noqa: E402
     run_agent,
     run_doctor,
     parse_verdict,
+    render_agent_prompt,
     render_prompt,
     resolve_agent_candidates,
     run_pipeline,
@@ -312,6 +313,11 @@ def test_verdict_pass_with_actions():
     assert v.passed and v.status == "pass_with_actions" and v.has_action_items
 
 
+def test_verdict_accepts_colon_separator():
+    v = parse_verdict('BMAD_VERDICT: {"status":"pass"}')
+    assert v.passed and v.status == "pass"
+
+
 def test_verdict_fail_incomplete_with_message():
     v = parse_verdict('BMAD_VERDICT={"status":"fail","reason_class":"incomplete","message":"ran out"}')
     assert not v.passed and v.reason_class == INCOMPLETE and v.message == "ran out"
@@ -419,7 +425,7 @@ def test_retry_code_review_readonly_injects_headless_note():
     )
     plan = decide_retry(s, agent_supports_resume=True)
     assert plan.mode == "fresh"
-    assert plan.corrective_note and "HEADLESS ORCHESTRATOR MODE" in plan.corrective_note
+    assert plan.corrective_note and "final BMAD_VERDICT only" in plan.corrective_note
 
 
 # --------------------------------------------------------------------------- #
@@ -555,8 +561,25 @@ def test_run_step_no_duplicate_attempts_on_quota():
 
 def test_default_code_review_prompt_applies_patches():
     review = next(s for s in DEFAULT_PIPELINE if s.name == "bmad-code-review")
-    assert "Apply every patch" in review.prompt
-    assert "Leave as action items" not in review.prompt
+    assert "Target code paths" in review.prompt
+    assert "Apply every patch" not in review.prompt
+    assert "HEADLESS ORCHESTRATOR MODE" not in review.prompt
+
+
+def test_harness_prompt_is_structured_and_compact():
+    spec = StepSpec(
+        name="bmad-dev-story",
+        resumable=True,
+        optional=False,
+        permission_mode=WRITE,
+        prompt="Run bmad-dev-story for story {story_id}.",
+    )
+    cfg = StoryCycleConfig(project="Acme", prompt_mode="harness", pipeline=[spec])
+    prompt = render_agent_prompt(spec, "3-8", cfg, project_root=Path.cwd())
+    assert "headless: true" in prompt
+    assert "skill: bmad-dev-story" in prompt
+    assert "Final line exactly: BMAD_VERDICT=" in prompt
+    assert len(prompt) < 300
 
 
 def test_run_step_code_review_retries_apply_all_on_pass_with_actions():
@@ -579,7 +602,8 @@ def test_run_step_code_review_retries_apply_all_on_pass_with_actions():
         assert state.attempts[0].verdict.status == "pass_with_actions"
         assert state.attempts[1].verdict.status == "pass"
         assert state.attempts[1].retry_decision == "fresh:apply_all"
-        assert "Apply every remaining patch" in prompts[1]
+        assert "Apply remaining patches" in prompts[1]
+        assert "HEADLESS ORCHESTRATOR MODE" not in prompts[1]
     finally:
         bsc.orchestrator.run_agent = saved
 
@@ -744,14 +768,48 @@ def test_summary_json_shape_and_fields():
         "attempt", "mode", "agent", "session_id", "resumed_from_session_id", "event_file",
         "verdict", "reason_class", "message", "exit_code", "retry_decision",
         "started_at", "finished_at", "duration_seconds", "prompt_sha256", "cwd",
-        "executable", "command",
+        "prompt_chars", "prompt_tokens_estimate", "executable", "command",
     ):
         assert key in att, f"summary attempt missing '{key}'"
     assert att["attempt"] == 1 and att["mode"] == "fresh"
     assert att["verdict"] == "pass" and att["retry_decision"] == "initial"
     assert att["exit_code"] == 0
     assert len(att["prompt_sha256"]) == 64
+    assert att["prompt_chars"] > 0
+    assert att["prompt_tokens_estimate"] > 0
     assert any(str(part).startswith("<prompt sha256=") for part in att["command"])
+
+
+def test_no_events_skips_jsonl_but_writes_summary():
+    stub = _StubAgent(Verdict("pass"))
+    rc, summary = _run_pipeline_with_stub(
+        stub,
+        start_at="bmad-create-story",
+        stop_after="bmad-create-story",
+        no_events=True,
+    )
+    assert rc == 0
+    assert summary["steps"][0]["attempts"][0]["event_file"] is None
+
+
+def test_preflight_requires_story_file_for_non_create_steps():
+    spec = StepSpec(
+        name="bmad-dev-story",
+        resumable=False,
+        optional=False,
+        permission_mode=WRITE,
+        prompt="Run bmad-dev-story for story {story_id}.",
+    )
+    stub = _StubAgent(Verdict("pass"), pipeline=[spec])
+    _assert_system_exit_contains(
+        lambda: _run_pipeline_with_stub(
+            stub,
+            story_id="9-9",
+            pipeline=[spec],
+            cycle_config=StoryCycleConfig(pipeline=[spec], preflight=True),
+        ),
+        "preflight: no story file found",
+    )
 
 
 def test_project_root_controls_agent_cwd_and_summary_location():
@@ -845,6 +903,23 @@ def test_config_variables_render_into_prompts():
         cfg = load_story_cycle_config(cfg_path)
         prompt = render_prompt(cfg.pipeline[0], "3-8", cfg)
         assert prompt == "Review story 3-8 in Acme: apps/api, apps/web."
+
+
+def test_config_reads_harness_controls():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        cfg_path = Path(tmpdir) / "bmad_agents.json"
+        cfg_path.write_text(json.dumps({
+            "prompt_mode": "harness",
+            "no_events": True,
+            "preflight": True,
+            "pipeline": [
+                {"name": "bmad-dev-story", "prompt": "Run story {story_id}."},
+            ],
+        }))
+        cfg = load_story_cycle_config(cfg_path)
+        assert cfg.prompt_mode == "harness"
+        assert cfg.no_events is True
+        assert cfg.preflight is True
 
 
 def test_config_rejects_duplicate_pipeline_steps():
@@ -1019,6 +1094,44 @@ def test_cli_retry_failed_from_summary_starts_at_failed_step():
         assert captured["start_at"] == "bmad-dev-story"
         assert captured["stop_after"] is None
         assert captured["project_root"] == project_root
+    finally:
+        cli_module.run_pipeline = saved
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_cli_harness_sets_prompt_mode_quiet_and_no_events():
+    import bmad_story_cycle.cli as cli_module
+
+    tmp = Path(tempfile.mkdtemp())
+    cfg_path = tmp / "bmad_agents.json"
+    cfg_path.write_text(json.dumps({
+        "default": "claude",
+        "pipeline": [
+            {"name": "bmad-dev-story", "prompt": "Run story {story_id}."},
+        ],
+    }))
+    captured = {}
+
+    def fake_run_pipeline(story_id, **kwargs):
+        captured["story_id"] = story_id
+        captured.update(kwargs)
+        return 0
+
+    saved = cli_module.run_pipeline
+    cli_module.run_pipeline = fake_run_pipeline
+    try:
+        rc = cli_module.main([
+            "3-8",
+            "--agent-config", str(cfg_path),
+            "--harness",
+            "--no-events",
+            "--preflight",
+        ])
+        assert rc == 0
+        assert captured["quiet"] is True
+        assert captured["no_events"] is True
+        assert captured["cycle_config"].prompt_mode == "harness"
+        assert captured["cycle_config"].preflight is True
     finally:
         cli_module.run_pipeline = saved
         shutil.rmtree(tmp, ignore_errors=True)

@@ -9,7 +9,7 @@ from string import Formatter
 from typing import Optional
 
 from .adapters import ADAPTERS, DEFAULT_AGENT
-from .constants import ORCHESTRATOR_ROOT, READONLY, WRITE
+from .constants import ORCHESTRATOR_ROOT, PROMPT_MODE_LEGACY, PROMPT_MODES, READONLY, WRITE
 from .defaults import DEFAULT_PIPELINE
 from .models import StepSpec
 
@@ -18,7 +18,16 @@ DEFAULT_VARIABLES = {
     "code_paths": "the target project code paths",
 }
 
-TOP_LEVEL_KEYS = {"project", "default", "variables", "skills", "pipeline"}
+TOP_LEVEL_KEYS = {
+    "project",
+    "default",
+    "variables",
+    "skills",
+    "pipeline",
+    "prompt_mode",
+    "no_events",
+    "preflight",
+}
 PIPELINE_STEP_KEYS = {"name", "resumable", "optional", "permission_mode", "prompt"}
 
 
@@ -29,6 +38,9 @@ class StoryCycleConfig:
     variables: dict = field(default_factory=lambda: dict(DEFAULT_VARIABLES))
     skills: dict = field(default_factory=dict)
     pipeline: list = field(default_factory=lambda: list(DEFAULT_PIPELINE))
+    prompt_mode: str = PROMPT_MODE_LEGACY
+    no_events: bool = False
+    preflight: bool = False
 
 
 AgentConfig = StoryCycleConfig
@@ -88,6 +100,13 @@ def _parse_variables(data: dict, config_path: Path) -> dict:
     return variables
 
 
+def _parse_bool(data: dict, key: str, default: bool, config_path: Path) -> bool:
+    value = data.get(key, default)
+    if not isinstance(value, bool):
+        raise SystemExit(f"{config_path}: '{key}' must be true or false")
+    return value
+
+
 def _validate_unique_step_names(pipeline: list[StepSpec], config_path: Path) -> None:
     seen: set[str] = set()
     duplicates: list[str] = []
@@ -115,7 +134,7 @@ def validate_pipeline_templates(
     variables: dict,
     config_path: Path,
 ) -> None:
-    allowed = {"story_id", "project", *variables}
+    allowed = {"story_id", "project", "story_file", *variables}
     for index, spec in enumerate(pipeline):
         fields = _template_fields(spec.prompt)
         missing = sorted(fields - allowed)
@@ -169,6 +188,13 @@ def load_story_cycle_config(path: Optional[Path]) -> StoryCycleConfig:
     default = data.get("default", DEFAULT_AGENT)
     if not isinstance(default, str):
         raise SystemExit(f"{target}: 'default' must be a string")
+    prompt_mode = data.get("prompt_mode", PROMPT_MODE_LEGACY)
+    if prompt_mode not in PROMPT_MODES:
+        raise SystemExit(
+            f"{target}: 'prompt_mode' must be one of: {', '.join(PROMPT_MODES)}"
+        )
+    no_events = _parse_bool(data, "no_events", False, target)
+    preflight = _parse_bool(data, "preflight", False, target)
     variables = _parse_variables(data, target)
     skills = data.get("skills", {}) or {}
     if not isinstance(skills, dict):
@@ -196,6 +222,9 @@ def load_story_cycle_config(path: Optional[Path]) -> StoryCycleConfig:
         variables=variables,
         skills=dict(skills),
         pipeline=pipeline,
+        prompt_mode=prompt_mode,
+        no_events=no_events,
+        preflight=preflight,
     )
 
 

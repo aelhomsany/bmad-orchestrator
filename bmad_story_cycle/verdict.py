@@ -8,7 +8,7 @@ import re
 from .constants import INCOMPLETE, PASS, PASS_WITH_ACTIONS, WRONG_DIRECTION
 from .models import Verdict
 
-_VERDICT_RE = re.compile(r"BMAD_VERDICT=(\{.*\})\s*$", re.MULTILINE)
+_VERDICT_RE = re.compile(r"\bBMAD_VERDICT\s*[:=]\s*(\{[^\r\n]*\})\s*$", re.MULTILINE)
 
 
 def parse_verdict(result_text: str) -> Verdict:

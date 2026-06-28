@@ -68,6 +68,38 @@ def executable_path(command_name: str) -> Optional[str]:
     return shutil.which(command_name)
 
 
+def estimate_tokens(text: str) -> int:
+    # Cheap, deterministic approximation for prompt budget telemetry.
+    return max(1, (len(text) + 3) // 4) if text else 0
+
+
+def resolve_story_file(story_id: str, project_root: Path) -> Optional[Path]:
+    """Best-effort lookup for a story markdown file under common BMad locations."""
+    root = project_root.resolve()
+    variants = {story_id, story_id.replace("-", "."), story_id.replace(".", "-")}
+    bases = [
+        root / "_bmad-output",
+        root / "_bmad",
+        root / ".bmad",
+        root / "docs",
+    ]
+    patterns = []
+    for value in variants:
+        patterns.extend([
+            f"**/*{value}*.md",
+            f"**/{value}.md",
+        ])
+    for base in bases:
+        if not base.exists():
+            continue
+        matches = []
+        for pattern in patterns:
+            matches.extend(p for p in base.glob(pattern) if p.is_file())
+        if matches:
+            return sorted(matches, key=lambda p: (len(p.parts), str(p)))[0].resolve()
+    return None
+
+
 def record_stream_error(acc, event: dict) -> Optional[str]:
     """Capture error text from a stream error event; return the message for logging."""
     from .models import NormalizedResult

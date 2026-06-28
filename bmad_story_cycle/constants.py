@@ -13,17 +13,18 @@ INCOMPLETE = "incomplete"
 WRONG_DIRECTION = "wrong_direction"
 PASS = "pass"
 PASS_WITH_ACTIONS = "pass_with_actions"
+PROMPT_MODE_LEGACY = "legacy"
+PROMPT_MODE_HARNESS = "harness"
+PROMPT_MODES = (PROMPT_MODE_LEGACY, PROMPT_MODE_HARNESS)
 
 VERDICT_INSTRUCTION = (
-    "\n\nWhen you are finished, output exactly one final line in this form and nothing "
-    "after it:\n"
-    'BMAD_VERDICT={"status":"pass"} on full success, '
-    'BMAD_VERDICT={"status":"pass_with_actions"} when the step completed but left action '
-    "items (e.g. code review with patch findings written to the story file), or "
-    'BMAD_VERDICT={"status":"fail","reason_class":"incomplete|wrong_direction",'
-    '"message":"<short reason>"} on failure. '
-    'Use "incomplete" when you ran out of room / left partial but salvageable work, and '
-    '"wrong_direction" when the approach itself is wrong and should be restarted.'
+    '\n\nFinal output only: BMAD_VERDICT={"status":"pass|pass_with_actions|fail",'
+    '"reason_class":"incomplete|wrong_direction","message":"<short reason>"}'
+)
+
+HARNESS_VERDICT_INSTRUCTION = (
+    'Final line exactly: BMAD_VERDICT={"status":"pass|pass_with_actions|fail",'
+    '"reason_class":"incomplete|wrong_direction","message":"..."}'
 )
 
 HEADLESS_CODE_REVIEW_CONTRACT = (
@@ -37,24 +38,23 @@ HEADLESS_CODE_REVIEW_CONTRACT = (
     "If all decision and patch items are resolved, set story status to done and sync "
     "sprint-status.yaml; only use in-progress if a patch could not be applied. "
     "Do NOT HALT for user input. "
-    "Emit BMAD_VERDICT pass when clean; pass_with_actions only when apply-all "
-    "genuinely failed partway."
+    "Emit a final line exactly like BMAD_VERDICT={...}; use pass when clean and "
+    "pass_with_actions only when apply-all genuinely failed partway."
 )
 
 HEADLESS_CODE_REVIEW_PROMPT_SUFFIX = HEADLESS_CODE_REVIEW_CONTRACT
 
 HEADLESS_CODE_REVIEW_RETRY_NOTE = (
     "\n\nNOTE: A previous attempt failed because the session was read-only and could not "
-    "write Review Findings to the story file. This attempt runs in WRITE mode. Follow "
-    + HEADLESS_CODE_REVIEW_CONTRACT
+    "write Review Findings to the story file. This attempt runs in WRITE mode. "
+    "Apply configured bmad-code-review headless behavior; final BMAD_VERDICT only."
 )
 
 HEADLESS_CODE_REVIEW_APPLY_ALL_RETRY_NOTE = (
     "\n\nNOTE: The previous attempt completed with pass_with_actions but left unchecked "
     "[Review][Patch] or [Review][Decision] items in the story file. "
-    "Apply every remaining patch now (option 1), check off all resolved items, set story "
-    "status to done and sync sprint-status.yaml when clean. "
-    + HEADLESS_CODE_REVIEW_CONTRACT
+    "Apply remaining patches, check resolved items, set story status to done and sync "
+    "sprint-status.yaml when clean. Final BMAD_VERDICT only."
 )
 
 CODE_REVIEW_STEP = "bmad-code-review"

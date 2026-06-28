@@ -10,6 +10,7 @@ from typing import Optional
 
 from .adapters import ADAPTERS
 from .config import DEFAULT_CONFIG_PATH, load_story_cycle_config
+from .constants import PROMPT_MODE_HARNESS
 from .doctor import run_doctor
 from .orchestrator import run_pipeline
 from .recovery import failed_step_from_summary, load_summary, story_id_from_summary
@@ -130,6 +131,21 @@ def main(argv: Optional[list[str]] = None) -> int:
         help="Print the commands that would run; do not invoke any agent.",
     )
     parser.add_argument(
+        "--harness",
+        action="store_true",
+        help="Use compact headless prompt envelopes, default quiet output, and harness-friendly summaries.",
+    )
+    parser.add_argument(
+        "--preflight",
+        action="store_true",
+        help="Validate story-file prerequisites before invoking any agent.",
+    )
+    parser.add_argument(
+        "--no-events",
+        action="store_true",
+        help="Do not write per-attempt raw JSONL event streams; summary.json is still written.",
+    )
+    parser.add_argument(
         "--quiet",
         action="store_true",
         help="Suppress per-line streamed progress; only log step start/end "
@@ -205,6 +221,14 @@ def main(argv: Optional[list[str]] = None) -> int:
     if story_id is None:
         parser.error("story_id is required unless --doctor or --retry-failed-from-summary is used")
 
+    if args.harness:
+        cycle_config.prompt_mode = PROMPT_MODE_HARNESS
+    if args.preflight:
+        cycle_config.preflight = True
+    if args.no_events:
+        cycle_config.no_events = True
+    quiet = args.quiet or args.harness
+
     return run_pipeline(
         story_id,
         skip_optional=args.skip_optional,
@@ -214,9 +238,10 @@ def main(argv: Optional[list[str]] = None) -> int:
         extra_args=args.extra_args,
         timeout=args.timeout,
         dry_run=args.dry_run,
-        quiet=args.quiet,
+        quiet=quiet,
         cli_overrides=cli_overrides,
         cycle_config=cycle_config,
         allow_dangerous=args.allow_dangerous_bypass,
+        no_events=args.no_events,
         project_root=project_root,
     )
